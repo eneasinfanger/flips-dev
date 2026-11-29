@@ -1,0 +1,5 @@
+name: FlipsDev
+version: '${project.version}'
+main: ch.eneas.flips.dev.FlipsDevPlugin
+api-version: '1.21.10'
+depend: [FlipsCommands]
