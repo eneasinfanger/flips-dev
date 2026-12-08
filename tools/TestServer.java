@@ -1,3 +1,7 @@
+// Maintained at https://github.com/eneasinfanger/flips-dev (tools/TestServer.java). Do not edit copies of this file:
+// changes get lost on update and can break the FlipsDev plugin, which talks to this script.
+// Report issues and send fixes upstream.
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
