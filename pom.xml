@@ -11,15 +11,15 @@
     <name>FlipsDev</name>
 
     <parent>
-        <groupId>ch.eneas</groupId>
-        <artifactId>Flips</artifactId>
-        <version>1.0-SNAPSHOT</version>
+        <groupId>com.github.eneasinfanger</groupId>
+        <artifactId>flips-pom</artifactId>
+        <version>1.0.0</version>
         <relativePath/>
     </parent>
 
     <dependencies>
         <dependency>
-            <groupId>ch.eneas</groupId>
+            <groupId>com.github.eneasinfanger</groupId>
             <artifactId>FlipsLoader</artifactId>
             <version>${flips-loader.version}</version>
         </dependency>
