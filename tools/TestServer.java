@@ -154,12 +154,12 @@ private static boolean build(Optional<String> module) {
     module.ifPresentOrElse(m -> command.addAll(List.of("-pl", m, "-am")), () -> command.addAll(List.of("-T", "2.5C")));
     log("Running " + String.join(" ", command));
     try {
-        return new ProcessBuilder(command)
+        var builder = new ProcessBuilder(command)
             .directory(PROJECT_ROOT.toFile())
             .redirectOutput(ProcessBuilder.Redirect.INHERIT)
-            .redirectError(ProcessBuilder.Redirect.INHERIT)
-            .start()
-            .waitFor() == 0;
+            .redirectError(ProcessBuilder.Redirect.INHERIT);
+        builder.environment().put("JAVA_HOME", System.getProperty("java.home"));
+        return builder.start().waitFor() == 0;
     } catch (IOException e) {
         log("Could not run Maven: " + e);
         return false;
