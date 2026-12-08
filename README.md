@@ -7,11 +7,16 @@ inside the game or the server console.
 It works together with `TestServer.java`, a single-file script that builds your plugins, deploys them to the test
 server and runs it. The plugin only works when the server was started by that script.
 
+## Requirements
+
+FlipsDev requires [flips-commands](https://github.com/eneasinfanger/flips-commands) (the `FlipsCommands` plugin). Install
+it on the test server too, otherwise FlipsDev will not load.
+
 ## Setup
 
 Both files are attached to every [release](../../releases).
 
-1. Put `FlipsDev-<version>.jar` into the `plugins/` folder of your test server. It needs the `FlipsCommands` plugin.
+1. Put `FlipsDev-<version>.jar` and the `FlipsCommands` jar into the `plugins/` folder of your test server.
 2. Copy `TestServer.java` into your project, for example to `tools/TestServer.java`.
 3. Add `testserver.properties` to your `.gitignore`. The script creates it in your project root and it is specific to
    your machine.
