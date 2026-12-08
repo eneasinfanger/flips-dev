@@ -32,6 +32,7 @@ jobs:
           JAR=$(ls target/*.jar | grep -v '^target/original-' | head -n 1)
           NAME="FlipsDev-${TAG}.jar"
           cp "$JAR" "target/$NAME"
+          NOTES="$(git log -1 --format=%s)"$'\n\n'"Put \`$NAME\` into the test server's \`plugins/\` folder and copy \`TestServer.java\` into your project (e.g. \`tools/\`). Start the server with \`java tools/TestServer.java\` from your Maven project root."
           gh release create "$TAG" "target/$NAME" tools/TestServer.java \
             --title "$TAG" \
-            --notes "$(git log -1 --format=%s)"
+            --notes "$NOTES"
