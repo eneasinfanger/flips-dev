@@ -37,6 +37,7 @@ private static final Path CONFIG_FILE = PROJECT_ROOT.resolve("testserver.propert
 private static final String MVN = System.getProperty("os.name").startsWith("Windows") ? "mvn.cmd" : "mvn";
 private static final Duration STOP_TIMEOUT = Duration.ofSeconds(60);
 private static final Duration POLL_INTERVAL = Duration.ofMillis(500);
+private static final int PROTOCOL = 1;
 private static final String REQUEST_FILE = ".server-request";
 private static final String RESULT_FILE = ".server-result";
 private static final String DEFAULT_JVM_ARGS =
@@ -281,6 +282,7 @@ private static final class Server {
         var command = new ArrayList<String>();
         command.add(config.java());
         command.addAll(config.jvmArgs());
+        command.add("-Dtestserver.protocol=" + PROTOCOL);
         command.add("-Dtestserver.modules=" + modules.stream().map(m -> moduleName(m)).collect(Collectors.joining(",")));
         command.addAll(List.of("-jar", config.serverJar(), "nogui"));
         log("Starting server in " + config.serverDir());

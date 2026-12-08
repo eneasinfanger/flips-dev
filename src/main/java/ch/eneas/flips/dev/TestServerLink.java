@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Exchanges requests with {@code tools/TestServer.java} through files in the server directory. The script writes the
@@ -22,6 +23,8 @@ import java.util.List;
  */
 @Injectable
 public class TestServerLink implements Service {
+    private static final int PROTOCOL = 1;
+    private static final String PROTOCOL_PROPERTY = "testserver.protocol";
     private static final String MODULES_PROPERTY = "testserver.modules";
     private static final Path REQUEST_FILE = Path.of(".server-request");
     private static final Path RESULT_FILE = Path.of(".server-result");
@@ -33,10 +36,25 @@ public class TestServerLink implements Service {
     @Override
     public void startup() {
         Bukkit.getScheduler().runTaskTimer(plugin, this::checkResult, 10, 10);
+        if (isAvailable()) {
+            protocolWarning().ifPresent(w -> plugin.getSLF4JLogger().warn(w));
+        }
     }
 
     boolean isAvailable() {
         return System.getProperty(MODULES_PROPERTY) != null;
+    }
+
+    /**
+     * @return a warning if the script speaks a different protocol than this plugin
+     */
+    Optional<String> protocolWarning() {
+        var script = System.getProperty(PROTOCOL_PROPERTY, "unknown");
+        if (script.equals(String.valueOf(PROTOCOL))) {
+            return Optional.empty();
+        }
+        return Optional.of("TestServer.java uses protocol " + script + " but this plugin uses " + PROTOCOL
+            + ". Requests may fail, update both from the same release.");
     }
 
     List<String> modules() {

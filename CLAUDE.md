@@ -9,5 +9,6 @@ Pushing a tag like `v1.2.3` runs `.github/workflows/release.yml`, which builds t
 ## How it talks to the script
 
 - The script starts the server with `-Dtestserver.modules=<comma-separated modules>`. The plugin uses it for tab completion and to detect that the script is running.
+- It also passes `-Dtestserver.protocol=<n>`. The `PROTOCOL` constants in the script and in `TestServerLink` must be raised together whenever the request/result format changes. On a mismatch the plugin only logs a warning on startup and still tries requests.
 - `TestServerLink` writes the request (`rebuild [module]` or `restart`) to `.server-request` in the server directory. The script builds while the server keeps running and writes `.server-result`: `ok`, or `failed` followed by message lines.
 - On `ok` the plugin shuts the server down. The script then deploys the jars and starts the server again. If the server stops without a pending result, the script exits.
