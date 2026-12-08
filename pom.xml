@@ -24,11 +24,6 @@
             <version>${flips-loader.version}</version>
         </dependency>
         <dependency>
-            <groupId>ch.eneas</groupId>
-            <artifactId>FlipsLibs</artifactId>
-            <version>1.0-SNAPSHOT</version>
-        </dependency>
-        <dependency>
             <groupId>dev.jorel</groupId>
             <artifactId>commandapi-paper-shade</artifactId>
         </dependency>
