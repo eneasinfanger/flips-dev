@@ -1,6 +1,10 @@
 # FlipsDev
 
-A development plugin for the local test server. It adds `/dev rebuild [module]` and `/dev restart` (op only) and only works when the server was started by `tools/TestServer.java` in the parent repo. There are no tests.
+A development plugin for the local test server. It adds `/dev rebuild [module]` and `/dev restart` (op only) and only works when the server was started by `tools/TestServer.java` (kept in this repo, run it from the Maven project root, e.g. `java ../FlipsDev/tools/TestServer.java` from `plugins/Flips`). There are no tests.
+
+## Releases
+
+Pushing a tag like `v1.2.3` runs `.github/workflows/release.yml`, which builds the plugin and creates a GitHub release with `FlipsDev-<tag>.jar` and `TestServer.java`. To use it, put the jar into the test server's `plugins/`, copy `TestServer.java` into your project (e.g. `tools/`) and add `testserver.properties` to its `.gitignore`.
 
 ## How it talks to the script
 
