@@ -215,9 +215,10 @@ private static List<Path> listFiles(Path dir, Predicate<String> nameFilter) thro
 
 private static List<String> readModules(Path pom) throws IOException {
     var content = Files.readString(pom).replaceAll("(?s)<!--.*?-->", "");
-    return Pattern.compile("<module>\\s*([^<\\s]+)\\s*</module>").matcher(content).results()
+    var modules = Pattern.compile("<module>\\s*([^<\\s]+)\\s*</module>").matcher(content).results()
         .map(r -> r.group(1))
         .toList();
+    return modules.isEmpty() ? List.of(".") : modules;
 }
 
 /// Matches the module by its path as listed in the pom or by its directory name.
@@ -226,7 +227,7 @@ private static Optional<String> resolveModule(String name, List<String> modules)
 }
 
 private static String moduleName(String module) {
-    return Path.of(module).getFileName().toString();
+    return PROJECT_ROOT.resolve(module).normalize().getFileName().toString();
 }
 
 private static void log(String message) {
