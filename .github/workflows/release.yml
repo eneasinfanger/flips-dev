@@ -32,7 +32,7 @@ jobs:
           JAR=$(ls target/*.jar | grep -v '^target/original-' | head -n 1)
           NAME="FlipsDev-${TAG}.jar"
           cp "$JAR" "target/$NAME"
-          NOTES="$(git log -1 --format=%s)"$'\n\n'"Put \`$NAME\` into the test server's \`plugins/\` folder and copy \`TestServer.java\` into your project (e.g. \`tools/\`). Start the server with \`java tools/TestServer.java\` from your Maven project root."
+          NOTES="$(git log -1 --format=%s)"$'\n\n'"Put \`$NAME\` into the test server's \`plugins/\` folder and start it with \`java path/to/TestServer.java\` from the server directory. On the first run the script creates \`testserver.yml\` there, list your plugin projects in it."
           gh release create "$TAG" "target/$NAME" tools/TestServer.java \
             --title "$TAG" \
             --notes "$NOTES"
