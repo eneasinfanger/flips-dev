@@ -35,6 +35,7 @@ import java.util.stream.Stream;
 @Injectable
 public class HotReloader implements Service {
     private static final String PAPER_PLUGIN = " is a Paper plugin, which the server cannot load while it runs";
+    private static final long SYNC_COMMANDS_DELAY_TICKS = 5;
 
     @Inject
     private FlipsDevPlugin plugin;
@@ -126,8 +127,10 @@ public class HotReloader implements Service {
             loaded.add(load(files.get(name)));
         }
         internals.registerCommands(loaded);
-        internals.syncCommands();
         Bukkit.getServer().reloadCommandAliases();
+        // Paper builds the players' command trees on another thread, which fails if the dispatcher changes meanwhile.
+        // The CommandAPI reloads the datapacks one tick after commands were registered, so sync after that.
+        Bukkit.getScheduler().runTaskLater(plugin, internals::syncCommands, SYNC_COMMANDS_DELAY_TICKS);
         var failed = loaded.stream().filter(p -> !p.isEnabled()).map(Plugin::getName).toList();
         if (!failed.isEmpty()) {
             throw new ReloadException("Could not enable " + String.join(", ", failed) + ", see the console");
