@@ -1,4 +1,4 @@
-package ch.eneas.flips.dev.reload;
+package ch.eneas.flips.dev.common;
 
 import lombok.experimental.UtilityClass;
 
@@ -12,15 +12,24 @@ import java.util.Optional;
 import java.util.regex.Pattern;
 import java.util.zip.ZipFile;
 
+/**
+ * Reads the plugin descriptor ({@code plugin.yml} or {@code paper-plugin.yml}) of plugin jars.
+ */
 @UtilityClass
-class PluginJars {
+public class PluginJars {
     private final Pattern DESCRIPTOR_NAME = Pattern.compile("(?m)^name:\\s*['\"]?([^'\"#\\s]+)");
 
-    record Descriptor(String name, boolean paperPlugin) {
+    /**
+     * @param name        the plugin name
+     * @param paperPlugin whether the descriptor is a {@code paper-plugin.yml}
+     */
+    public record Descriptor(String name, boolean paperPlugin) {
     }
 
-    /** @return the descriptor of the jar, or empty if it is not a readable plugin jar */
-    Optional<Descriptor> descriptor(Path jar) {
+    /**
+     * @return the descriptor of the jar, or empty if it is not a readable plugin jar
+     */
+    public Optional<Descriptor> descriptor(Path jar) {
         try (var zip = new ZipFile(jar.toFile())) {
             for (var file : List.of("paper-plugin.yml", "plugin.yml")) {
                 var entry = zip.getEntry(file);
@@ -37,12 +46,17 @@ class PluginJars {
         }
     }
 
-    Optional<String> parseName(String descriptor) {
+    /**
+     * @return the top-level {@code name} of a plugin descriptor
+     */
+    public Optional<String> parseName(String descriptor) {
         return DESCRIPTOR_NAME.matcher(descriptor).results().map(r -> r.group(1)).findFirst();
     }
 
-    /** @return the jars in the directory that contain the plugin */
-    List<Path> jarsOf(Path dir, String plugin) throws IOException {
+    /**
+     * @return the jars in the directory that contain the plugin
+     */
+    public List<Path> jarsOf(Path dir, String plugin) throws IOException {
         var jars = new ArrayList<Path>();
         try (var files = Files.list(dir)) {
             for (var file : files.filter(f -> f.getFileName().toString().endsWith(".jar")).toList()) {

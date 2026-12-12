@@ -1,4 +1,4 @@
-package ch.eneas.flips.dev.reload;
+package ch.eneas.flips.dev.common;
 
 import org.junit.jupiter.api.Test;
 

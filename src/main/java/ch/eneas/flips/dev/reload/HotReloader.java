@@ -1,6 +1,7 @@
 package ch.eneas.flips.dev.reload;
 
 import ch.eneas.flips.dev.FlipsDevPlugin;
+import ch.eneas.flips.dev.common.PluginJars;
 import ch.eneas.flips.loader.api.Inject;
 import ch.eneas.flips.loader.api.Injectable;
 import ch.eneas.flips.loader.api.Service;
