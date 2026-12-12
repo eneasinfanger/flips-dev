@@ -1,5 +1,7 @@
 package ch.eneas.flips.dev;
 
+import ch.eneas.flips.dev.common.Link;
+import ch.eneas.flips.dev.common.LinkResult;
 import ch.eneas.flips.dev.reload.HotReloader;
 import ch.eneas.flips.dev.reload.ReloadException;
 import ch.eneas.flips.loader.api.Inject;
@@ -14,24 +16,19 @@ import org.bukkit.entity.Player;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
 /**
- * Exchanges requests with {@code tools/TestServer.java} through files in the server directory. After a build request
- * the plugin hot reloads the built plugin. After a restart request it shuts the server down, so the script can deploy
- * the new jar and start the server again.
+ * Exchanges requests with the launcher ({@link ch.eneas.flips.dev.testserver.TestServer}) through files in the server
+ * directory. After a build request the plugin hot reloads the built plugin. After a restart request it shuts the
+ * server down, so the launcher can deploy the new jar and start the server again.
  */
 @Injectable
 public class TestServerLink implements Service {
-    private static final int PROTOCOL = 2;
-    private static final String PROTOCOL_PROPERTY = "testserver.protocol";
-    private static final String PLUGINS_PROPERTY = "testserver.plugins";
-    private static final Path REQUEST_FILE = Path.of(".server-request");
-    private static final Path RESULT_FILE = Path.of(".server-result");
-    private static final String JAR_PREFIX = "jar ";
+    private static final Path REQUEST_FILE = Path.of(Link.REQUEST_FILE);
+    private static final Path RESULT_FILE = Path.of(Link.RESULT_FILE);
 
     @Inject
     private FlipsDevPlugin plugin;
@@ -45,34 +42,19 @@ public class TestServerLink implements Service {
     @Override
     public void startup() {
         Bukkit.getScheduler().runTaskTimer(plugin, this::checkResult, 10, 10);
-        if (isAvailable()) {
-            protocolWarning().ifPresent(w -> plugin.getSLF4JLogger().warn(w));
-        }
     }
 
     boolean isAvailable() {
-        return System.getProperty(PLUGINS_PROPERTY) != null;
-    }
-
-    /**
-     * @return a warning if the script speaks a different protocol than this plugin
-     */
-    Optional<String> protocolWarning() {
-        var script = System.getProperty(PROTOCOL_PROPERTY, "unknown");
-        if (script.equals(String.valueOf(PROTOCOL))) {
-            return Optional.empty();
-        }
-        return Optional.of("TestServer.java uses protocol " + script + " but this plugin uses " + PROTOCOL
-            + ". Requests may fail, update both from the same release.");
+        return System.getProperty(Link.PLUGINS_PROPERTY) != null;
     }
 
     List<String> plugins() {
-        var plugins = System.getProperty(PLUGINS_PROPERTY, "");
+        var plugins = System.getProperty(Link.PLUGINS_PROPERTY, "");
         return Arrays.stream(plugins.split(",")).filter(s -> !s.isBlank()).toList();
     }
 
     /**
-     * Asks the script to build the plugin, which is then hot reloaded.
+     * Asks the launcher to build the plugin, which is then hot reloaded.
      *
      * @return {@code false} if another request is pending
      */
@@ -81,7 +63,7 @@ public class TestServerLink implements Service {
     }
 
     /**
-     * Asks the script to build the plugin, if one is given, and to restart the server.
+     * Asks the launcher to build the plugin, if one is given, and to restart the server.
      *
      * @return {@code false} if another request is pending
      */
@@ -94,9 +76,7 @@ public class TestServerLink implements Service {
         if (pending != null) {
             return false;
         }
-        var temp = REQUEST_FILE.resolveSibling(REQUEST_FILE.getFileName() + ".tmp");
-        Files.writeString(temp, request);
-        Files.move(temp, REQUEST_FILE, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        Link.write(REQUEST_FILE, List.of(request));
         pending = pendingRequest;
         return true;
     }
@@ -107,35 +87,30 @@ public class TestServerLink implements Service {
         }
         var request = pending;
         pending = null;
-        List<String> lines;
+        LinkResult result;
         try {
-            lines = Files.readAllLines(RESULT_FILE);
+            result = LinkResult.parse(Files.readAllLines(RESULT_FILE));
             Files.delete(RESULT_FILE);
         } catch (IOException e) {
-            plugin.getSLF4JLogger().error("Could not read the result of TestServer.java", e);
+            plugin.getSLF4JLogger().error("Could not read the result of the launcher", e);
             request.sender().sendMessage(Component.text("Could not read the result, see the console", NamedTextColor.RED));
             return;
         }
 
-        var messages = lines.isEmpty() ? List.<String>of() : lines.subList(1, lines.size());
-        if (lines.isEmpty() || !lines.getFirst().equals("ok")) {
+        if (!result.ok()) {
             notify(request.sender(), Component.text("Request failed, the server keeps running:", NamedTextColor.RED));
-            messages.forEach(m -> notify(request.sender(), Component.text(m, NamedTextColor.GRAY)));
+            result.messages().forEach(m -> notify(request.sender(), Component.text(m, NamedTextColor.GRAY)));
             return;
         }
         if (request.hotReload()) {
-            hotReload(request, messages);
+            hotReload(request, result.jars());
             return;
         }
         Bukkit.broadcast(Component.text("Restarting the test server...", NamedTextColor.YELLOW));
         Bukkit.shutdown();
     }
 
-    private void hotReload(PendingRequest request, List<String> messages) {
-        var jars = messages.stream()
-            .filter(m -> m.startsWith(JAR_PREFIX))
-            .map(m -> Path.of(m.substring(JAR_PREFIX.length())))
-            .toList();
+    private void hotReload(PendingRequest request, List<Path> jars) {
         var start = System.nanoTime();
         try {
             var reloaded = hotReloader.reload(jars);

@@ -70,7 +70,7 @@ public class DevCommand implements CommandRegister {
 
     private void send(CommandSender sender, String message, Request request) {
         if (!link.isAvailable()) {
-            sender.sendMessage(Component.text("The server was not started by TestServer.java", NamedTextColor.RED));
+            sender.sendMessage(Component.text("The server was not started by the FlipsDev launcher", NamedTextColor.RED));
             return;
         }
         try {
