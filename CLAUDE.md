@@ -1,18 +1,17 @@
 # FlipsDev
 
-A development plugin for the local test server. It adds `/dev rebuild <plugin>` (build, then hot reload without restart) and `/dev restart [plugin]` (optionally build, then restart), op only. It only works when the server was started by `tools/TestServer.java`, which is run from the server directory and reads the plugin projects from `testserver.yml` there. Unit tests cover the logic that runs without a server.
+A development plugin for the local test server. It adds `/dev rebuild <plugin>` (build, then hot reload without restart) and `/dev restart [plugin]` (optionally build, then restart), op only. The same jar is the launcher (`java -jar plugins/FlipsDev.jar` from the server directory), which builds Maven/Gradle plugin projects from `testserver.yml`, deploys them and runs the server. Unit tests cover the logic that runs without a server.
 
 ## Releases
 
-Pushing a tag like `v1.2.3` runs `.github/workflows/release.yml`, which builds the plugin and creates a GitHub release with `FlipsDev-<tag>.jar` and `TestServer.java`.
+Pushing a tag like `v1.2.3` runs `.github/workflows/release.yml`, which builds the plugin and creates a GitHub release with `FlipsDev-<tag>.jar`.
 
-## How it talks to the script
+## Launcher (`testserver` package)
 
-- The script starts the server with `-Dtestserver.plugins=<comma-separated plugin names>`. The plugin uses it for tab completion and to detect that the script is running.
-- It also passes `-Dtestserver.protocol=<n>`. The `PROTOCOL` constants in the script and in `TestServerLink` must be raised together whenever the request/result format changes. On a mismatch the plugin only logs a warning on startup and still tries requests.
-- `TestServerLink` writes the request to `.server-request` in the server directory. The script builds while the server keeps running and writes `.server-result`: `ok`, or `failed` followed by message lines.
-- `build <plugin>`: `ok` is followed by `jar <path>` lines, and the plugin hot reloads them. `restart [plugin]`: on `ok` the plugin shuts the server down, and the script deploys the jar and starts the server again. If the server stops without a pending restart, the script exits.
-- `testserver.yml` is parsed by a small parser in the script (a fixed YAML subset), since the script has no dependencies.
+- `testserver` and `common` must never use Bukkit, Paper or FlipsLoader classes: they don't exist outside the server.
+- `testserver.yml` is read with the SnakeYAML jar Paper unpacks into `libraries/`, through its own class loader and reflection.
+- The launcher passes `-Dtestserver.plugins=<names>` (tab completion, detection). Requests and results go through `.server-request` / `.server-result` (`common.Link`, `common.LinkResult`).
+- When a build would replace the launcher's own jar, it is overwritten (in place on Windows) and the launcher exits right away without loading more classes from it.
 
 ## Hot reload (`reload` package)
 
