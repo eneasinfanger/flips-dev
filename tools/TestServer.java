@@ -9,9 +9,10 @@ import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
-import java.util.Properties;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -22,70 +23,87 @@ import java.util.zip.ZipFile;
 
 /// Builds the plugins, deploys them to the local test server and runs it.
 ///
-/// Usage: copy this file into your project (e.g. `tools/TestServer.java`), put the FlipsDev jar into the test server's
-/// `plugins/` folder and add `testserver.properties` to your `.gitignore`.
-///
-/// Run from the project root, the directory with the Maven `pom.xml` (`java tools/TestServer.java`),
-/// with `[module | --no-build]`:
-/// - no argument: clean build of all modules, deploy all plugins, start
-/// - `module`: build only that module (and its dependencies), deploy it, start
+/// Usage: put the FlipsDev jar into the test server's `plugins/` folder and run this script from the server directory
+/// (Java 25, no compile step), with `[plugin | --no-build]`:
+/// - no argument: clean build of all plugins in `testserver.yml`, deploy them, start
+/// - `plugin`: build only that plugin, deploy it, start
 /// - `--no-build`: start without building
 ///
-/// The server keeps the console. The FlipsDev plugin sends `/dev rebuild [module]` and `/dev restart` to this script
-/// through files in the server directory. When the server stops on its own, the script exits.
-/// The server is configured in the untracked `testserver.properties` in the project root.
+/// The server keeps the console. The FlipsDev plugin sends `/dev rebuild <plugin>` and `/dev restart [plugin]` to this
+/// script through files in the server directory. When the server stops on its own, the script exits.
+/// The server and the plugin projects are configured in `testserver.yml` in the server directory.
 // ---
 
-private static final Path PROJECT_ROOT = Path.of("").toAbsolutePath();
-private static final Path CONFIG_FILE = PROJECT_ROOT.resolve("testserver.properties");
+private static final Path SERVER_DIR = Path.of("").toAbsolutePath();
+private static final Path CONFIG_FILE = SERVER_DIR.resolve("testserver.yml");
 private static final String MVN = System.getProperty("os.name").startsWith("Windows") ? "mvn.cmd" : "mvn";
 private static final Duration STOP_TIMEOUT = Duration.ofSeconds(60);
 private static final Duration POLL_INTERVAL = Duration.ofMillis(500);
-private static final int PROTOCOL = 1;
+private static final int PROTOCOL = 2;
 private static final String REQUEST_FILE = ".server-request";
 private static final String RESULT_FILE = ".server-result";
+private static final String HOTSWAP_FLAG = "-XX:+AllowEnhancedClassRedefinition";
 private static final String DEFAULT_JVM_ARGS =
     "-Xmx1024M -Xms1024M -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005";
+private static final Pattern DESCRIPTOR_NAME = Pattern.compile("(?m)^name:\\s*['\"]?([^'\"#\\s]+)");
 private static final String CONFIG_TEMPLATE = """
-    # Required: server directory, absolute or relative to the project root. Use forward slashes.
-    server.dir=
-    # Optional:
-    #server.jar=server.jar
-    #jvm.args=%s
-    #java=/path/to/java
-    """.formatted(DEFAULT_JVM_ARGS);
+    # The server jar in this directory
+    server-jar: server.jar
+    # Optional. With a JVM that supports %s (e.g. the JetBrains Runtime),
+    # the script adds that flag, so HotSwap can also change method signatures and add methods or fields.
+    #java: /path/to/java
+    #jvm-args: %s
+    # The plugin projects (directories with a pom.xml), absolute or relative to this directory. Use forward slashes.
+    # A module of a multi-module project is built from its root project.
+    plugins:
+    #  - ../../my-plugin
+    #  - ../../my-project/my-module
+    """.formatted(HOTSWAP_FLAG, DEFAULT_JVM_ARGS);
 
 void main(String[] args) throws IOException, InterruptedException {
-    var config = Config.load(CONFIG_FILE);
-    var modules = readModules(PROJECT_ROOT.resolve("pom.xml"));
-    var server = new Server(config, modules);
+    Config config;
+    try {
+        config = Config.load(CONFIG_FILE);
+    } catch (ConfigException e) {
+        log(CONFIG_FILE.getFileName() + ": " + e.getMessage());
+        System.exit(1);
+        return;
+    }
+    var server = new Server(config);
     server.stopLeftover();
     Runtime.getRuntime().addShutdownHook(new Thread(server::awaitStop));
 
     var arg = args.length > 0 ? args[0] : null;
     if (!"--no-build".equals(arg)) {
-        var module = arg == null ? Optional.<String>empty() : resolveModule(arg, modules);
-        if (arg != null && module.isEmpty()) {
-            log("Unknown module '" + arg + "', available: " + String.join(", ", modules));
-            System.exit(1);
+        var plugins = config.plugins();
+        if (arg != null) {
+            var plugin = resolvePlugin(arg, config.plugins());
+            if (plugin.isEmpty()) {
+                log("Unknown plugin '" + arg + "', available: " + names(config.plugins()));
+                System.exit(1);
+            }
+            plugins = List.of(plugin.get());
         }
-        if (!build(module)) {
+        if (!build(plugins)) {
             log("Build failed");
             System.exit(1);
         }
-        deploy(selectedModules(module, modules), server.pluginsDir());
+        deploy(plugins, server.pluginsDir());
     }
-    run(server, modules, config.serverDir());
+    run(server, config.plugins());
 }
 
-private static void run(Server server, List<String> modules, Path serverDir) throws IOException, InterruptedException {
-    Optional<List<String>> pendingDeploy = Optional.empty();
+private static void run(Server server, List<PluginProject> plugins) throws IOException, InterruptedException {
+    Optional<List<PluginProject>> pendingDeploy = Optional.empty();
     server.start();
     while (true) {
         var exited = server.waitForExit(POLL_INTERVAL);
-        var request = takeRequest(serverDir);
+        var request = takeRequest();
         if (request.isPresent()) {
-            pendingDeploy = handleRequest(request.get(), modules, serverDir);
+            var deploy = handleRequest(request.get(), plugins);
+            if (deploy.isPresent()) {
+                pendingDeploy = deploy;
+            }
         }
         if (exited) {
             if (pendingDeploy.isEmpty()) {
@@ -98,40 +116,57 @@ private static void run(Server server, List<String> modules, Path serverDir) thr
     }
 }
 
-/// Returns the modules to deploy once the server has stopped, or empty if the request failed.
-private static Optional<List<String>> handleRequest(String request, List<String> modules, Path serverDir)
+/// Answers a request. Returns the plugins to deploy once the server has stopped, or empty if the server keeps running.
+private static Optional<List<PluginProject>> handleRequest(String request, List<PluginProject> plugins)
     throws IOException {
     log("Request from the server: " + request);
     var parts = request.trim().split("\\s+");
+    var plugin = parts.length > 1 ? resolvePlugin(parts[1], plugins) : Optional.<PluginProject>empty();
+    if (parts.length > 1 && plugin.isEmpty()) {
+        writeResult(false, List.of("Unknown plugin " + parts[1]));
+        return Optional.empty();
+    }
     switch (parts[0]) {
-        case "restart" -> {
-            writeResult(serverDir, true, List.of());
-            return Optional.of(List.of());
+        case "build" -> {
+            if (plugin.isEmpty()) {
+                writeResult(false, List.of("No plugin given"));
+            } else if (buildForRequest(plugin.get())) {
+                var jars = pluginJars(plugin.get().dir().resolve("target"));
+                writeResult(true, jars.stream().map(j -> "jar " + j.toAbsolutePath()).toList());
+            }
+            return Optional.empty();
         }
-        case "rebuild" -> {
-            var module = parts.length > 1 ? resolveModule(parts[1], modules) : Optional.<String>empty();
-            if (parts.length > 1 && module.isEmpty()) {
-                writeResult(serverDir, false, List.of("Unknown module " + parts[1]));
-                return Optional.empty();
+        case "restart" -> {
+            if (plugin.isEmpty()) {
+                writeResult(true, List.of());
+                return Optional.of(List.of());
             }
-            if (build(module)) {
-                log("Build succeeded");
-                writeResult(serverDir, true, List.of());
-                return Optional.of(selectedModules(module, modules));
+            if (buildForRequest(plugin.get())) {
+                writeResult(true, List.of());
+                return Optional.of(List.of(plugin.get()));
             }
-            log("Build failed, the server keeps running");
-            writeResult(serverDir, false, List.of("Build failed, see the console"));
             return Optional.empty();
         }
         default -> {
-            writeResult(serverDir, false, List.of("Unknown request '" + request + "'"));
+            writeResult(false, List.of("Unknown request '" + request + "'"));
             return Optional.empty();
         }
     }
 }
 
-private static Optional<String> takeRequest(Path serverDir) throws IOException {
-    var file = serverDir.resolve(REQUEST_FILE);
+/// Builds the plugin and writes a failed result if the build fails.
+private static boolean buildForRequest(PluginProject plugin) throws IOException {
+    if (build(List.of(plugin))) {
+        log("Build succeeded");
+        return true;
+    }
+    log("Build failed, the server keeps running");
+    writeResult(false, List.of("Build failed, see the console"));
+    return false;
+}
+
+private static Optional<String> takeRequest() throws IOException {
+    var file = SERVER_DIR.resolve(REQUEST_FILE);
     if (!Files.exists(file)) {
         return Optional.empty();
     }
@@ -140,22 +175,41 @@ private static Optional<String> takeRequest(Path serverDir) throws IOException {
     return Optional.of(request);
 }
 
-private static void writeResult(Path serverDir, boolean success, List<String> messages) throws IOException {
+private static void writeResult(boolean success, List<String> messages) throws IOException {
     var lines = new ArrayList<String>();
     lines.add(success ? "ok" : "failed");
     lines.addAll(messages);
-    var temp = serverDir.resolve(RESULT_FILE + ".tmp");
+    var temp = SERVER_DIR.resolve(RESULT_FILE + ".tmp");
     Files.write(temp, lines);
-    Files.move(temp, serverDir.resolve(RESULT_FILE), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    Files.move(temp, SERVER_DIR.resolve(RESULT_FILE), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
 }
 
-private static boolean build(Optional<String> module) {
-    var command = new ArrayList<>(List.of(MVN, "clean", "package", "-DskipTests"));
-    module.ifPresentOrElse(m -> command.addAll(List.of("-pl", m, "-am")), () -> command.addAll(List.of("-T", "2.5C")));
+/// Builds the plugins with one Maven run per root project.
+private static boolean build(List<PluginProject> plugins) throws IOException {
+    var modulesByRoot = new LinkedHashMap<Path, List<String>>();
+    for (var plugin : plugins) {
+        var root = rootProject(plugin.dir());
+        var module = root.relativize(plugin.dir()).toString().replace('\\', '/');
+        modulesByRoot.computeIfAbsent(root, r -> new ArrayList<>()).add(module);
+    }
+    for (var entry : modulesByRoot.entrySet()) {
+        if (!runMaven(entry.getKey(), entry.getValue())) {
+            return false;
+        }
+    }
+    return true;
+}
+
+private static boolean runMaven(Path root, List<String> modules) {
+    var command = new ArrayList<>(List.of(MVN, "-f", root.resolve("pom.xml").toString(), "clean", "package",
+        "-DskipTests", "-T", "2.5C"));
+    if (!modules.contains("")) {
+        command.addAll(List.of("-pl", String.join(",", modules), "-am"));
+    }
     log("Running " + String.join(" ", command));
     try {
         var builder = new ProcessBuilder(command)
-            .directory(PROJECT_ROOT.toFile())
+            .directory(root.toFile())
             .redirectOutput(ProcessBuilder.Redirect.INHERIT)
             .redirectError(ProcessBuilder.Redirect.INHERIT);
         builder.environment().put("JAVA_HOME", System.getProperty("java.home"));
@@ -169,22 +223,46 @@ private static boolean build(Optional<String> module) {
     }
 }
 
-private static List<String> selectedModules(Optional<String> module, List<String> modules) {
-    return module.map(List::of).orElse(modules);
+/// Returns the topmost project that lists the directory as a (nested) module, or the directory itself.
+private static Path rootProject(Path dir) throws IOException {
+    var root = dir;
+    for (var candidate = dir.getParent(); candidate != null; candidate = candidate.getParent()) {
+        for (var module : readModules(candidate.resolve("pom.xml"))) {
+            if (candidate.resolve(module).normalize().equals(root)) {
+                root = candidate;
+                break;
+            }
+        }
+    }
+    return root;
 }
 
-private static void deploy(List<String> modules, Path pluginsDir) throws IOException {
+private static List<String> readModules(Path pom) throws IOException {
+    if (!Files.isRegularFile(pom)) {
+        return List.of();
+    }
+    var content = Files.readString(pom).replaceAll("(?s)<!--.*?-->", "");
+    return Pattern.compile("<module>\\s*([^<\\s]+)\\s*</module>").matcher(content).results()
+        .map(r -> r.group(1))
+        .toList();
+}
+
+private static void deploy(List<PluginProject> plugins, Path pluginsDir) throws IOException {
     Files.createDirectories(pluginsDir);
-    for (var module : modules) {
-        var jars = pluginJars(PROJECT_ROOT.resolve(module).resolve("target"));
+    for (var plugin : plugins) {
+        var jars = pluginJars(plugin.dir().resolve("target"));
         if (jars.isEmpty()) {
+            log("No plugin jar in " + plugin.dir().resolve("target"));
             continue;
         }
-        var name = moduleName(module);
-        for (var old : listFiles(pluginsDir, n -> n.startsWith(name + "-") && n.endsWith(".jar"))) {
-            Files.delete(old);
+        for (var old : listFiles(pluginsDir, n -> n.endsWith(".jar"))) {
+            if (descriptorName(old).filter(plugin.name()::equalsIgnoreCase).isPresent()) {
+                Files.delete(old);
+            }
         }
         for (var jar : jars) {
+            descriptorName(jar).filter(n -> !n.equalsIgnoreCase(plugin.name())).ifPresent(n -> log(
+                "Warning: " + jar.getFileName() + " contains the plugin " + n + ", expected " + plugin.name()));
             Files.copy(jar, pluginsDir.resolve(jar.getFileName()), StandardCopyOption.REPLACE_EXISTING);
             log("Deployed " + jar.getFileName());
         }
@@ -196,15 +274,28 @@ private static List<Path> pluginJars(Path targetDir) throws IOException {
         return List.of();
     }
     var jars = listFiles(targetDir, n -> n.endsWith(".jar") && !n.startsWith("original-"));
-    var plugins = new ArrayList<Path>();
-    for (var jar : jars) {
-        try (var zip = new ZipFile(jar.toFile())) {
-            if (zip.getEntry("plugin.yml") != null || zip.getEntry("paper-plugin.yml") != null) {
-                plugins.add(jar);
+    return jars.stream().filter(j -> descriptorName(j).isPresent()).toList();
+}
+
+/// Returns the name in the jar's `plugin.yml` or `paper-plugin.yml`, or empty if it is not a readable plugin jar.
+private static Optional<String> descriptorName(Path jar) {
+    try (var zip = new ZipFile(jar.toFile())) {
+        for (var descriptor : List.of("paper-plugin.yml", "plugin.yml")) {
+            var entry = zip.getEntry(descriptor);
+            if (entry != null) {
+                try (var in = zip.getInputStream(entry)) {
+                    return parseDescriptorName(new String(in.readAllBytes()));
+                }
             }
         }
+        return Optional.empty();
+    } catch (IOException e) {
+        return Optional.empty();
     }
-    return plugins;
+}
+
+private static Optional<String> parseDescriptorName(String descriptor) {
+    return DESCRIPTOR_NAME.matcher(descriptor).results().map(r -> r.group(1)).findFirst();
 }
 
 private static List<Path> listFiles(Path dir, Predicate<String> nameFilter) throws IOException {
@@ -213,53 +304,194 @@ private static List<Path> listFiles(Path dir, Predicate<String> nameFilter) thro
     }
 }
 
-private static List<String> readModules(Path pom) throws IOException {
-    var content = Files.readString(pom).replaceAll("(?s)<!--.*?-->", "");
-    var modules = Pattern.compile("<module>\\s*([^<\\s]+)\\s*</module>").matcher(content).results()
-        .map(r -> r.group(1))
-        .toList();
-    return modules.isEmpty() ? List.of(".") : modules;
+private static Optional<PluginProject> resolvePlugin(String name, List<PluginProject> plugins) {
+    return plugins.stream().filter(p -> p.name().equalsIgnoreCase(name)).findFirst();
 }
 
-/// Matches the module by its path as listed in the pom or by its directory name.
-private static Optional<String> resolveModule(String name, List<String> modules) {
-    return modules.stream().filter(m -> m.equalsIgnoreCase(name) || moduleName(m).equalsIgnoreCase(name)).findFirst();
-}
-
-private static String moduleName(String module) {
-    return PROJECT_ROOT.resolve(module).normalize().getFileName().toString();
+private static String names(List<PluginProject> plugins) {
+    return plugins.stream().map(PluginProject::name).collect(Collectors.joining(", "));
 }
 
 private static void log(String message) {
     IO.println("[TestServer] " + message);
 }
 
-private record Config(Path serverDir, String serverJar, List<String> jvmArgs, String java) {
+/// A plugin project. The name comes from the project's descriptor, or from the directory if the descriptor is missing
+/// or filled in by Maven.
+private record PluginProject(String name, Path dir) {
 
-    static Config load(Path file) throws IOException {
+    static PluginProject of(Path dir) throws IOException {
+        var resources = dir.resolve("src/main/resources");
+        for (var descriptor : List.of("paper-plugin.yml", "plugin.yml")) {
+            var file = resources.resolve(descriptor);
+            if (Files.isRegularFile(file)) {
+                var name = parseDescriptorName(Files.readString(file)).filter(n -> !n.contains("${"));
+                if (name.isPresent()) {
+                    return new PluginProject(name.get(), dir);
+                }
+            }
+        }
+        return new PluginProject(dir.getFileName().toString(), dir);
+    }
+}
+
+private static final class ConfigException extends Exception {
+
+    ConfigException(String message) {
+        super(message);
+    }
+
+    static ConfigException atLine(int index, String message) {
+        return new ConfigException("line " + (index + 1) + ": " + message);
+    }
+}
+
+private record Config(String serverJar, List<String> jvmArgs, String java, List<PluginProject> plugins) {
+
+    static Config load(Path file) throws IOException, ConfigException {
         if (!Files.exists(file)) {
             Files.writeString(file, CONFIG_TEMPLATE);
-            log("Created " + file.getFileName() + ", check it and run again");
-            System.exit(1);
+            throw new ConfigException("created, add your plugins and run again");
         }
-        var properties = new Properties();
-        try (var reader = Files.newBufferedReader(file)) {
-            properties.load(reader);
+        var yaml = parseYaml(Files.readAllLines(file));
+        for (var key : yaml.keySet()) {
+            if (!List.of("server-jar", "java", "jvm-args", "plugins").contains(key)) {
+                throw new ConfigException("unknown key '" + key + "'");
+            }
         }
-        var configuredDir = properties.getProperty("server.dir", "").trim();
-        if (configuredDir.isEmpty()) {
-            log("server.dir is not set, check " + file.getFileName());
-            System.exit(1);
+        var serverJar = scalar(yaml, "server-jar").orElse("server.jar");
+        if (!Files.isRegularFile(SERVER_DIR.resolve(serverJar))) {
+            throw new ConfigException("no " + serverJar + " in " + SERVER_DIR);
         }
-        var serverDir = PROJECT_ROOT.resolve(configuredDir).normalize();
-        var serverJar = properties.getProperty("server.jar", "server.jar").trim();
-        if (!Files.isRegularFile(serverDir.resolve(serverJar))) {
-            log("No " + serverJar + " in " + serverDir + ", check " + file.getFileName());
-            System.exit(1);
+        var java = scalar(yaml, "java").orElse(ProcessHandle.current().info().command().orElse("java"));
+        var jvmArgs = new ArrayList<>(List.of(scalar(yaml, "jvm-args").orElse(DEFAULT_JVM_ARGS).split("\\s+")));
+        if (!jvmArgs.contains(HOTSWAP_FLAG) && supportsHotSwapFlag(java)) {
+            jvmArgs.addFirst(HOTSWAP_FLAG);
+            log("The JVM supports " + HOTSWAP_FLAG + ", enabled it for HotSwap");
         }
-        var jvmArgs = List.of(properties.getProperty("jvm.args", DEFAULT_JVM_ARGS).trim().split("\\s+"));
-        var java = properties.getProperty("java", ProcessHandle.current().info().command().orElse("java")).trim();
-        return new Config(serverDir, serverJar, jvmArgs, java);
+        return new Config(serverJar, jvmArgs, java, plugins(yaml));
+    }
+
+    private static List<PluginProject> plugins(Map<String, Object> yaml) throws IOException, ConfigException {
+        var value = yaml.getOrDefault("plugins", List.of());
+        if (!(value instanceof List<?> paths)) {
+            throw new ConfigException("plugins must be a list of '- path' lines");
+        }
+        var plugins = new ArrayList<PluginProject>();
+        for (var path : paths) {
+            var dir = SERVER_DIR.resolve((String) path).normalize();
+            if (!Files.isRegularFile(dir.resolve("pom.xml"))) {
+                throw new ConfigException("no pom.xml in plugin project " + dir);
+            }
+            var plugin = PluginProject.of(dir);
+            if (resolvePlugin(plugin.name(), plugins).isPresent()) {
+                throw new ConfigException("plugin " + plugin.name() + " is listed twice");
+            }
+            plugins.add(plugin);
+        }
+        if (plugins.isEmpty()) {
+            log("No plugins in " + CONFIG_FILE.getFileName() + ", only starting the server");
+        }
+        return plugins;
+    }
+
+    private static Optional<String> scalar(Map<String, Object> yaml, String key) throws ConfigException {
+        var value = yaml.get(key);
+        if (value instanceof List<?>) {
+            throw new ConfigException(key + " needs a value");
+        }
+        return Optional.ofNullable((String) value).filter(s -> !s.isBlank());
+    }
+
+    private static boolean supportsHotSwapFlag(String java) {
+        try {
+            return new ProcessBuilder(java, HOTSWAP_FLAG, "-version")
+                .redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .start()
+                .waitFor() == 0;
+        } catch (IOException e) {
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    /// Parses the subset of YAML that `testserver.yml` uses: top-level `key: value` pairs, keys without a value
+    /// followed by `- item` lines, comments and quoted values. Values are strings, lists are lists of strings.
+    static Map<String, Object> parseYaml(List<String> lines) throws ConfigException {
+        var result = new LinkedHashMap<String, Object>();
+        List<String> list = null;
+        for (int i = 0; i < lines.size(); i++) {
+            var line = stripComment(lines.get(i), i);
+            if (line.isBlank()) {
+                continue;
+            }
+            var trimmed = line.strip();
+            if (trimmed.equals("-") || trimmed.startsWith("- ")) {
+                if (list == null) {
+                    throw ConfigException.atLine(i, "list item without a key above it");
+                }
+                var item = unquote(trimmed.substring(1).strip(), i);
+                if (item.isEmpty()) {
+                    throw ConfigException.atLine(i, "empty list item");
+                }
+                list.add(item);
+                continue;
+            }
+            if (Character.isWhitespace(line.charAt(0))) {
+                throw ConfigException.atLine(i, "unexpected indentation, only '- item' lines may be indented");
+            }
+            var colon = trimmed.indexOf(':');
+            if (colon <= 0) {
+                throw ConfigException.atLine(i, "expected 'key: value'");
+            }
+            var key = trimmed.substring(0, colon).strip();
+            var value = trimmed.substring(colon + 1).strip();
+            if (result.containsKey(key)) {
+                throw ConfigException.atLine(i, "duplicate key '" + key + "'");
+            }
+            if (value.isEmpty()) {
+                list = new ArrayList<>();
+                result.put(key, list);
+            } else {
+                list = null;
+                result.put(key, unquote(value, i));
+            }
+        }
+        return result;
+    }
+
+    private static String stripComment(String line, int index) throws ConfigException {
+        char quote = 0;
+        for (int i = 0; i < line.length(); i++) {
+            var c = line.charAt(i);
+            if (quote != 0) {
+                if (c == quote) {
+                    quote = 0;
+                }
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '#' && (i == 0 || Character.isWhitespace(line.charAt(i - 1)))) {
+                return line.substring(0, i);
+            }
+        }
+        if (quote != 0) {
+            throw ConfigException.atLine(index, "unclosed quote");
+        }
+        return line;
+    }
+
+    private static String unquote(String value, int index) throws ConfigException {
+        var first = value.charAt(0);
+        if (first != '"' && first != '\'') {
+            return value;
+        }
+        if (value.length() < 2 || value.charAt(value.length() - 1) != first) {
+            throw ConfigException.atLine(index, "text after a quoted value");
+        }
+        return value.substring(1, value.length() - 1);
     }
 }
 
@@ -267,32 +499,30 @@ private record Config(Path serverDir, String serverJar, List<String> jvmArgs, St
 private static final class Server {
 
     private final Config config;
-    private final List<String> modules;
     private final Path pidFile;
     private volatile Process process;
 
-    Server(Config config, List<String> modules) {
+    Server(Config config) {
         this.config = config;
-        this.modules = modules;
-        this.pidFile = config.serverDir().resolve(".server-pid");
+        this.pidFile = SERVER_DIR.resolve(".server-pid");
     }
 
     Path pluginsDir() {
-        return config.serverDir().resolve("plugins");
+        return SERVER_DIR.resolve("plugins");
     }
 
     void start() throws IOException {
-        Files.deleteIfExists(config.serverDir().resolve(REQUEST_FILE));
-        Files.deleteIfExists(config.serverDir().resolve(RESULT_FILE));
+        Files.deleteIfExists(SERVER_DIR.resolve(REQUEST_FILE));
+        Files.deleteIfExists(SERVER_DIR.resolve(RESULT_FILE));
         var command = new ArrayList<String>();
         command.add(config.java());
         command.addAll(config.jvmArgs());
         command.add("-Dtestserver.protocol=" + PROTOCOL);
-        command.add("-Dtestserver.modules=" + modules.stream().map(m -> moduleName(m)).collect(Collectors.joining(",")));
+        command.add("-Dtestserver.plugins=" + config.plugins().stream().map(PluginProject::name).collect(Collectors.joining(",")));
         command.addAll(List.of("-jar", config.serverJar(), "nogui"));
-        log("Starting server in " + config.serverDir());
+        log("Starting server in " + SERVER_DIR);
         var started = new ProcessBuilder(command)
-            .directory(config.serverDir().toFile())
+            .directory(SERVER_DIR.toFile())
             .inheritIO()
             .start();
         var handle = started.toHandle();
