@@ -103,6 +103,8 @@ public class TestServerLink implements Service {
             return;
         }
         if (request.hotReload()) {
+            result.buildTime().ifPresent(t -> notify(request.sender(),
+                Component.text("Built " + request.plugin() + " in " + t, NamedTextColor.GREEN)));
             hotReload(request, result.jars());
             return;
         }

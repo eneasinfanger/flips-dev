@@ -10,15 +10,28 @@ import static org.assertj.core.api.Assertions.assertThat;
 class LinkResultTest {
 
     @Test
-    void parse_whenOkWithJars_thenJars() {
+    void parse_whenBuilt_thenJarsAndBuildTime() {
         // arrange
         var jar = Path.of("target", "Fun.jar").toAbsolutePath();
-        var lines = LinkResult.ok(List.of(jar)).lines();
+        var lines = LinkResult.built(List.of(jar), "4.2 s").lines();
         // act
         var result = LinkResult.parse(lines);
         // assert
         assertThat(result.ok()).isTrue();
         assertThat(result.jars()).containsExactly(jar);
+        assertThat(result.buildTime()).contains("4.2 s");
+    }
+
+    @Test
+    void parse_whenNothingBuilt_thenNoJarsAndNoBuildTime() {
+        // arrange
+        var lines = LinkResult.succeeded().lines();
+        // act
+        var result = LinkResult.parse(lines);
+        // assert
+        assertThat(result.ok()).isTrue();
+        assertThat(result.jars()).isEmpty();
+        assertThat(result.buildTime()).isEmpty();
     }
 
     @Test

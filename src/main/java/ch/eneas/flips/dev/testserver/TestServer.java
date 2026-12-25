@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -120,18 +121,21 @@ public final class TestServer {
             case "build" -> {
                 if (plugin.isEmpty()) {
                     writeResult(LinkResult.failed("No plugin given"));
-                } else if (buildForRequest(plugin.get())) {
-                    writeResult(LinkResult.ok(BuiltJars.of(plugin.get().jarsDir())));
+                } else {
+                    var buildTime = buildForRequest(plugin.get());
+                    if (buildTime.isPresent()) {
+                        writeResult(LinkResult.built(BuiltJars.of(plugin.get().jarsDir()), buildTime.get()));
+                    }
                 }
                 return Optional.empty();
             }
             case "restart" -> {
                 if (plugin.isEmpty()) {
-                    writeResult(LinkResult.ok(List.of()));
+                    writeResult(LinkResult.succeeded());
                     return Optional.of(List.of());
                 }
-                if (buildForRequest(plugin.get())) {
-                    writeResult(LinkResult.ok(List.of()));
+                if (buildForRequest(plugin.get()).isPresent()) {
+                    writeResult(LinkResult.succeeded());
                     return Optional.of(List.of(plugin.get()));
                 }
                 return Optional.empty();
@@ -143,15 +147,22 @@ public final class TestServer {
         }
     }
 
-    /** Builds the plugin and writes a failed result if the build fails. */
-    private boolean buildForRequest(PluginProject plugin) throws IOException {
-        if (Builds.build(List.of(plugin))) {
-            Log.info("Build succeeded");
-            return true;
+    /**
+     * Builds the plugin and writes a failed result if the build fails.
+     *
+     * @return the build time, or empty if the build failed
+     */
+    private Optional<String> buildForRequest(PluginProject plugin) throws IOException {
+        var start = System.nanoTime();
+        var succeeded = Builds.build(List.of(plugin));
+        var time = String.format(Locale.ROOT, "%.1f s", (System.nanoTime() - start) / 1e9);
+        if (succeeded) {
+            Log.info("Build succeeded in " + time);
+            return Optional.of(time);
         }
-        Log.info("Build failed, the server keeps running");
-        writeResult(LinkResult.failed("Build failed, see the console"));
-        return false;
+        Log.info("Build failed after " + time + ", the server keeps running");
+        writeResult(LinkResult.failed("Build failed after " + time + ", see the console"));
+        return Optional.empty();
     }
 
     private Optional<String> takeRequest() throws IOException {

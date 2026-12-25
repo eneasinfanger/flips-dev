@@ -122,7 +122,7 @@ The launcher starts the server with `-Dtestserver.plugins=<plugins>`. The plugin
 detect the launcher. A command writes a request to `.server-request` in the server directory. The launcher builds while
 the server keeps running and answers in `.server-result` (`ok`, or `failed` followed by messages):
 
-- `build <plugin>`: on `ok` the result lists the built jars and the plugin hot reloads them.
+- `build <plugin>`: on `ok` the result lists the built jars and the build time, and the plugin hot reloads the jars.
 - `restart [plugin]`: on `ok` the plugin stops the server, and the launcher deploys the jar and starts it again.
 
 A hot reload needs a few server internals that the API does not offer, e.g. to remove a plugin from the plugin manager.

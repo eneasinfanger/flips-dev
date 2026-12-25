@@ -3,10 +3,11 @@ package ch.eneas.flips.dev.common;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * The launcher's answer to a request: {@code ok} or {@code failed}, followed by message lines. A successful build
- * lists the built plugin jars as {@code jar <path>} lines.
+ * lists the built plugin jars as {@code jar <path>} lines and the build time as a {@code time <text>} line.
  *
  * @param ok       whether the request succeeded
  * @param messages the lines after the first
@@ -15,12 +16,21 @@ public record LinkResult(boolean ok, List<String> messages) {
     private static final String OK = "ok";
     private static final String FAILED = "failed";
     private static final String JAR_PREFIX = "jar ";
+    private static final String TIME_PREFIX = "time ";
+
+    public static LinkResult succeeded() {
+        return new LinkResult(true, List.of());
+    }
 
     /**
-     * @param jars the built plugin jars, empty if nothing was built
+     * @param jars      the built plugin jars
+     * @param buildTime the build time as shown to the user
      */
-    public static LinkResult ok(List<Path> jars) {
-        return new LinkResult(true, jars.stream().map(j -> JAR_PREFIX + j.toAbsolutePath()).toList());
+    public static LinkResult built(List<Path> jars, String buildTime) {
+        var messages = new ArrayList<String>();
+        jars.forEach(j -> messages.add(JAR_PREFIX + j.toAbsolutePath()));
+        messages.add(TIME_PREFIX + buildTime);
+        return new LinkResult(true, messages);
     }
 
     public static LinkResult failed(String message) {
@@ -55,5 +65,15 @@ public record LinkResult(boolean ok, List<String> messages) {
             .filter(m -> m.startsWith(JAR_PREFIX))
             .map(m -> Path.of(m.substring(JAR_PREFIX.length())))
             .toList();
+    }
+
+    /**
+     * @return the build time, or empty if the launcher did not send one
+     */
+    public Optional<String> buildTime() {
+        return messages.stream()
+            .filter(m -> m.startsWith(TIME_PREFIX))
+            .map(m -> m.substring(TIME_PREFIX.length()))
+            .findFirst();
     }
 }
