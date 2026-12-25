@@ -6,6 +6,7 @@ import ch.eneas.flips.loader.api.Inject;
 import ch.eneas.flips.loader.api.Injectable;
 import ch.eneas.flips.loader.api.Service;
 import org.bukkit.Bukkit;
+import org.bukkit.command.Command;
 import org.bukkit.command.PluginIdentifiableCommand;
 import org.bukkit.plugin.InvalidDescriptionException;
 import org.bukkit.plugin.InvalidPluginException;
@@ -190,7 +191,7 @@ public class HotReloader implements Service {
         }
         var knownCommands = Bukkit.getCommandMap().getKnownCommands();
         var pluginCommands = knownCommands.entrySet().stream()
-            .filter(e -> e.getValue() instanceof PluginIdentifiableCommand c && c.getPlugin() == unloaded)
+            .filter(e -> belongsTo(e.getValue(), unloaded))
             .map(Map.Entry::getKey)
             .toList();
         pluginCommands.forEach(knownCommands::remove);
@@ -198,6 +199,12 @@ public class HotReloader implements Service {
         unloaded.getPluginMeta().getPermissions().forEach(pluginManager::removePermission);
         internals.clearMetadata(unloaded);
         internals.forget(unloaded);
+    }
+
+    private static boolean belongsTo(Command command, Plugin plugin) {
+        // Plain commands registered through the command map don't know their plugin, only their class loader does
+        return command instanceof PluginIdentifiableCommand c && c.getPlugin() == plugin
+            || command.getClass().getClassLoader() == plugin.getClass().getClassLoader();
     }
 
     private static Path replaceJar(String name, Path jar) throws ReloadException {
